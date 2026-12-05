@@ -167,6 +167,7 @@ export const LeafletGisMap: React.FC<LeafletGisMapProps> = ({
     var routeLayer = L.layerGroup().addTo(map);
     var courierLayer = L.layerGroup().addTo(map);
     var hasFittedInitial = false;
+    var hasFittedRoute = false;
     var currentMode = '${mode}';
 
     map.on('click', function(e) {
@@ -315,8 +316,10 @@ export const LeafletGisMap: React.FC<LeafletGisMapProps> = ({
           boundsPts.push([data.courierPin.latitude, data.courierPin.longitude]);
         }
 
-        if (!hasFittedInitial && boundsPts.length >= 2) {
+        var hasRoute = data.routeCoords && data.routeCoords.length >= 2;
+        if ((!hasFittedInitial || (hasRoute && !hasFittedRoute)) && boundsPts.length >= 2) {
           hasFittedInitial = true;
+          if (hasRoute) hasFittedRoute = true;
           map.fitBounds(L.latLngBounds(boundsPts), { padding: [55, 55] });
         }
       }

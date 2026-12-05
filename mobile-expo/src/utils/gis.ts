@@ -89,20 +89,31 @@ export function formatRupiahSingkat(nominal: number): string {
   return formatRupiah(nominal);
 }
 
-/**
- * Mengambil rute jaringan jalan nyata dari OSRM Driving Engine
- * Fallback otomatis ke jalur interpolasi mulus jika koneksi internet terputus.
- */
-export async function fetchOsrmRoute(origin: Coordinates, dest: Coordinates): Promise<RouteResult> {
-  const fallbackDist = Math.max(0.2, Number((haversineKm(origin, dest) * 1.25).toFixed(2)));
-  const fallbackDur = estimasiMenitDariJarak(fallbackDist);
+const OSRM_ROUTE_CACHE = new Map<string, RouteResult>();
 
+const OSRM_ENDPOINTS = [
+  'https://router.project-osrm.org/route/v1/driving',
+  'https://routing.openstreetmap.de/routed-car/route/v1/driving',
+];
+
+async function queryOsrmEndpoint(
+  baseUrl: string,
+  origin: Coordinates,
+  dest: Coordinates
+): Promise<RouteResult | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const url = `https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson`;
-    const res = await fetch(url, { signal: controller.signal });
+    const url = `${baseUrl}/${origin.longitude},${origin.latitude};${dest.longitude},${dest.latitude}?overview=full&geometries=geojson&steps=false`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'RestaurwarApp/1.0',
+      },
+    });
     clearTimeout(timer);
+    if (!res.ok) return null;
 
     const json = await res.json();
     if (json && json.code === 'Ok' && json.routes && json.routes[0]) {
@@ -120,19 +131,51 @@ export async function fetchOsrmRoute(origin: Coordinates, dest: Coordinates): Pr
       }
     }
   } catch {
-    // Fallback offline mulus
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+/**
+ * Mengambil rute jaringan jalan nyata dari OSRM Driving Engine (multi-endpoint + cache).
+ * Fallback otomatis ke jalur belok bertahap jika benar-benar offline.
+ */
+export async function fetchOsrmRoute(origin: Coordinates, dest: Coordinates): Promise<RouteResult> {
+  const cacheKey = `${origin.latitude.toFixed(5)},${origin.longitude.toFixed(5)}->${dest.latitude.toFixed(5)},${dest.longitude.toFixed(5)}`;
+  const cached = OSRM_ROUTE_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const fallbackDist = Math.max(0.2, Number((haversineKm(origin, dest) * 1.25).toFixed(2)));
+  const fallbackDur = estimasiMenitDariJarak(fallbackDist);
+
+  for (const endpoint of OSRM_ENDPOINTS) {
+    const liveRoute = await queryOsrmEndpoint(endpoint, origin, dest);
+    if (liveRoute) {
+      OSRM_ROUTE_CACHE.set(cacheKey, liveRoute);
+      return liveRoute;
+    }
   }
 
-  // Jalur interpolasi 12 titik agar marker kurir tetap bergerak halus walau offline
-  const steps = 12;
+  // Fallback offline: ikuti pola grid jalan (tidak lurus memotong blok)
+  const midLat = (origin.latitude + dest.latitude) / 2;
+  const waypoints: [number, number][] = [
+    [origin.latitude, origin.longitude],
+    [midLat, origin.longitude],
+    [midLat, dest.longitude],
+    [dest.latitude, dest.longitude],
+  ];
   const coords: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    coords.push([
-      origin.latitude + (dest.latitude - origin.latitude) * t,
-      origin.longitude + (dest.longitude - origin.longitude) * t,
-    ]);
+  for (let seg = 0; seg < waypoints.length - 1; seg++) {
+    const [lat1, lng1] = waypoints[seg];
+    const [lat2, lng2] = waypoints[seg + 1];
+    const subSteps = 4;
+    for (let i = 0; i < subSteps; i++) {
+      const t = i / subSteps;
+      coords.push([lat1 + (lat2 - lat1) * t, lng1 + (lng2 - lng1) * t]);
+    }
   }
+  coords.push([dest.latitude, dest.longitude]);
+
   return {
     coords,
     distanceKm: fallbackDist,

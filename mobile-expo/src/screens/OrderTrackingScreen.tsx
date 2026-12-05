@@ -91,7 +91,13 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({
     return () => {
       mounted = false;
     };
-  }, [order?.order_id]);
+  }, [
+    order?.order_id,
+    order?.restaurant_lat,
+    order?.restaurant_lng,
+    order?.customer_lat,
+    order?.customer_lng,
+  ]);
 
   if (!order) {
     return (
